@@ -61,15 +61,24 @@ def _to_source(x: torch.Tensor, geom: tuple, size: tuple, mode: str) -> torch.Te
     return F.interpolate(x, size=size, mode=mode, align_corners=False)
 
 
-def composite(source: Path, generated: Path, masks: np.ndarray, out: Path, dilate_px: int = 8,
-              feather_px: float = 6.0, preserve_boxes=(), crf: int = 16) -> dict:
+def composite(source: Path, generated: Path, masks: np.ndarray, out: Path, **kwargs) -> dict:
     """masks: (frames, gen_h, gen_w) bool person masks at the H3 canvas. Audio is taken from `source`."""
+    if torch.cuda.is_available():
+        try:
+            return {**_composite(source, generated, masks, out, "cuda", **kwargs), "composite_device": "cuda"}
+        except torch.OutOfMemoryError:
+            # ComfyUI may hold nearly all VRAM on smaller GPUs; the CPU path is slower but identical.
+            torch.cuda.empty_cache()
+    return {**_composite(source, generated, masks, out, "cpu", **kwargs), "composite_device": "cpu"}
+
+
+def _composite(source: Path, generated: Path, masks: np.ndarray, out: Path, device: str, dilate_px: int = 8,
+               feather_px: float = 6.0, preserve_boxes=(), crf: int = 16) -> dict:
     src_w, src_h, _ = probe(source)
     gen_w, gen_h, _ = probe(generated)
     if masks.shape[1:] != (gen_h, gen_w):
         raise RuntimeError(f"mask {masks.shape[1:]} does not match render {gen_h}x{gen_w}")
     geom = prepared_geometry(src_w, src_h, gen_w, gen_h)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
     enc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{src_w}x{src_h}",
          "-r", "24", "-i", "pipe:0", "-i", str(source), "-map", "0:v:0", "-map", "1:a:0?",

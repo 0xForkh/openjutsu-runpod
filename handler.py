@@ -236,6 +236,16 @@ def start_comfy(vram_gb: float) -> dict:
         optional.pop()
 
 
+def _cgroup_memory_gb():
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            value = Path(path).read_text().strip()
+        except OSError:
+            continue
+        return None if value == "max" or int(value) >= 2**60 else round(int(value) / 2**30, 1)
+    return None
+
+
 def init():
     import torch
 
@@ -258,6 +268,8 @@ def init():
     STATE["metrics"] = {
         "gpu": props.name,
         "vram_gb": round(vram_gb, 1),
+        "ram_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
+        "ram_limit_gb": _cgroup_memory_gb(),
         "cuda": torch.version.cuda,
         "torch": torch.__version__,
         "weights_dir": str(root),
@@ -341,7 +353,7 @@ def parse_input(job_input: dict) -> dict:
         "sampler": job_input.get("sampler", preset["sampler"]),
         "scheduler": job_input.get("scheduler", preset["scheduler"]),
         "prompt": str(job_input.get("prompt") or "")[:500],
-        "single_pass": _flag(job_input, "single_pass", os.environ.get("DEFAULT_SINGLE_PASS", "1") == "1"),
+        "single_pass": _flag(job_input, "single_pass", os.environ.get("DEFAULT_SINGLE_PASS", "0") == "1"),
         "composite_original": _flag(job_input, "composite_original", True),
         "composite_mask": composite_mask,
         "composite_dilate_px": _bounded(job_input, "composite_dilate_px", 8, 0, 64, int),
