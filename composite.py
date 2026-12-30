@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 
 BATCH = 8
+TONE_RING_PX = 64
 
 
 def probe(path: Path) -> tuple:
@@ -53,6 +54,29 @@ def _gaussian(x: torch.Tensor, sigma: float) -> torch.Tensor:
     return F.conv2d(F.pad(x, (0, 0, radius, radius), mode="replicate"), k.view(1, 1, -1, 1))
 
 
+def _dilate(x: torch.Tensor, radius: int) -> torch.Tensor:
+    # Separable square max filter: same result as one (2r+1)^2 window, far cheaper on the CPU path.
+    if radius <= 0:
+        return x
+    x = F.max_pool2d(x, (1, 2 * radius + 1), stride=1, padding=(0, radius))
+    return F.max_pool2d(x, (2 * radius + 1, 1), stride=1, padding=(radius, 0))
+
+
+def _tone_offset(src: torch.Tensor, gen: torch.Tensor, covered: torch.Tensor, ring_px: int) -> torch.Tensor:
+    """Per-frame, per-channel median of source minus render in a band just outside the pasted area.
+
+    H3 renders the whole frame a few levels off the source; without this the edge of the old person's
+    silhouette, refilled by H3 background, shows as a faint tone step against the original background.
+    """
+    ring = (_dilate(covered, ring_px) > 0) & (covered == 0)
+    offsets = torch.zeros(src.shape[0], 3, 1, 1, device=src.device)
+    for i in range(src.shape[0]):
+        sel = ring[i, 0]
+        if int(sel.sum()) >= 1000:
+            offsets[i, :, 0, 0] = (src[i][:, sel] - gen[i][:, sel]).median(dim=1).values
+    return offsets.clamp(-24, 24)
+
+
 def _to_source(x: torch.Tensor, geom: tuple, size: tuple, mode: str) -> torch.Tensor:
     # Replicate-pad over the cropped margin so a person touching the frame edge stays covered there.
     scaled_w, scaled_h, ox, oy = geom
@@ -73,7 +97,7 @@ def composite(source: Path, generated: Path, masks: np.ndarray, out: Path, **kwa
 
 
 def _composite(source: Path, generated: Path, masks: np.ndarray, out: Path, device: str, dilate_px: int = 8,
-               feather_px: float = 6.0, preserve_boxes=(), crf: int = 16) -> dict:
+               feather_px: float = 6.0, preserve_boxes=(), crf: int = 16, tone_match: bool = True) -> dict:
     src_w, src_h, _ = probe(source)
     gen_w, gen_h, _ = probe(generated)
     if masks.shape[1:] != (gen_h, gen_w):
@@ -85,7 +109,7 @@ def _composite(source: Path, generated: Path, masks: np.ndarray, out: Path, devi
          "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
         stdin=subprocess.PIPE)
-    frames = 0
+    frames, offsets = 0, []
     src_iter, gen_iter = _reader(source, src_w, src_h), _reader(generated, gen_w, gen_h)
     try:
         with torch.inference_mode():
@@ -103,9 +127,12 @@ def _composite(source: Path, generated: Path, masks: np.ndarray, out: Path, devi
                 gen_t = torch.from_numpy(np.stack(gen_b)).to(device).permute(0, 3, 1, 2).float()
                 m = torch.from_numpy(masks[frames:frames + n]).to(device)[:, None].float()
                 gen_up = _to_source(gen_t, geom, (src_h, src_w), "bicubic")
-                alpha = (_to_source(m, geom, (src_h, src_w), "bilinear") > 0.5).float()
-                if dilate_px > 0:
-                    alpha = F.max_pool2d(alpha, 2 * dilate_px + 1, stride=1, padding=dilate_px)
+                person = (_to_source(m, geom, (src_h, src_w), "bilinear") > 0.5).float()
+                alpha = _dilate(person, dilate_px)
+                if tone_match:
+                    offset = _tone_offset(src_t, gen_up, _dilate(alpha, math.ceil(feather_px)), TONE_RING_PX)
+                    gen_up = gen_up + offset
+                    offsets.append(offset.flatten(1).cpu())
                 alpha = _gaussian(alpha, feather_px / 2).clamp(0, 1)
                 for x, y, w, h in preserve_boxes:
                     alpha[..., max(0, y):max(0, y + h), max(0, x):max(0, x + w)] = 0
@@ -118,4 +145,6 @@ def _composite(source: Path, generated: Path, masks: np.ndarray, out: Path, devi
             raise RuntimeError("composite encoding failed")
     if frames != len(masks):
         raise RuntimeError(f"composite covered {frames} of {len(masks)} frames")
-    return {"width": src_w, "height": src_h, "frames": frames, "h3_width": gen_w, "h3_height": gen_h}
+    tone = [round(v, 2) for v in torch.cat(offsets).mean(0).tolist()] if offsets else None
+    return {"width": src_w, "height": src_h, "frames": frames, "h3_width": gen_w, "h3_height": gen_h,
+            "tone_offset_rgb": tone}

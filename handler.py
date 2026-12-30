@@ -360,6 +360,7 @@ def parse_input(job_input: dict) -> dict:
         "composite_feather_px": _bounded(job_input, "composite_feather_px", 6.0, 0, 32, float),
         "preserve_boxes": [[int(v) for v in b] for b in boxes],
         "output_crf": _bounded(job_input, "output_crf", 16, 0, 35, int),
+        "composite_tone_match": _flag(job_input, "composite_tone_match", True),
     }
 
 
@@ -636,10 +637,11 @@ def generate(job_input: dict) -> dict:
             final = work / "composite.mp4"
             info = comp.composite(master, out, masks, final, dilate_px=p["composite_dilate_px"],
                                   feather_px=p["composite_feather_px"], preserve_boxes=p["preserve_boxes"],
-                                  crf=p["output_crf"])
+                                  crf=p["output_crf"], tone_match=p["composite_tone_match"])
             result.update(info, composite_mask=mask_used, mask_pass_s=round(mask_s, 1),
                           composite_s=round(time.monotonic() - t2, 1),
-                          **{k: p[k] for k in ("composite_dilate_px", "composite_feather_px", "preserve_boxes")})
+                          **{k: p[k] for k in ("composite_dilate_px", "composite_feather_px", "preserve_boxes",
+                                               "composite_tone_match")})
             out = final
         else:
             w, h, n = comp.probe(out)
