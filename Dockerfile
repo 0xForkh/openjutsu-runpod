@@ -9,6 +9,8 @@ RUN git init /h3 && cd /h3 && \
     git fetch --depth 1 https://github.com/akatz-labs/h3-character-swap-tool.git ${H3_SWAP_COMMIT} && \
     git checkout --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = "${H3_SWAP_COMMIT}"
+COPY patches /patches
+RUN cd /h3 && git apply --directory=worker_nodes/h3_character_swap /patches/h3-stage-handoff.patch
 
 FROM python:3.12-slim-bookworm
 
@@ -34,13 +36,14 @@ RUN pip install -r /app/ComfyUI/requirements.txt \
       -r /app/ComfyUI/custom_nodes/h3_character_swap/requirements.txt \
       sageattention==1.0.6 \
       "runpod>=1.7.0" \
-      requests && \
+      requests \
+      websocket-client && \
     python -c "import torch, sageattention, comfy_kitchen, triton; \
 assert torch.__version__ == '2.9.1+cu130', torch.__version__; \
 assert torch.version.cuda.startswith('13'), torch.version.cuda; \
 print('torch', torch.__version__, 'cuda', torch.version.cuda, 'triton', triton.__version__, 'sageattention ok')"
 
-COPY weights.json handler.py /app/
+COPY weights.json handler.py composite.py /app/
 COPY workflows /app/workflows
 
 RUN python -c "import handler, json; json.load(open('/app/workflows/swap.api.json'))"

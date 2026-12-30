@@ -1,0 +1,20 @@
+diff --git a/sampling.py b/sampling.py
+index 99a40bd..2f3b534 100644
+--- a/sampling.py
++++ b/sampling.py
+@@ -1,11 +1,14 @@
+ """Qualified native H3 reference encoding and sampling memory estimate."""
+-import math, logging, torch
++import math, logging, os, torch
+ import comfy.model_management as mm
+ import node_helpers
+ from comfy_api.latest import io
+ from comfy_extras.nodes_minimax_h3 import (MiniMaxH3ReferenceToVideo, _empty_av_latent,
+     _resize, _encode_ref_audio, adapt_canvas, CANVAS_MULTIPLE, REF_IMAGE_SHORT_EDGE, FPS)
+ def stage_handoff(label):
++    if os.environ.get("H3_STAGE_HANDOFF", "1") == "0":
++        logging.info("H3_STAGE_HANDOFF %s: skipped, models stay resident", label)
++        return
+     mm.unload_all_models()
+     mm.soft_empty_cache()
+     logging.info("H3_STAGE_HANDOFF %s: inactive models moved to RAM; CUDA allocated %.1f MiB", label, torch.cuda.memory_allocated()/2**20)
